@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>3D 殴り合いバトルゲーム - 自由移動版</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #111;
+            font-family: 'Arial', sans-serif;
+            user-select: none;
+        }
+        /* 体力ゲージのUI */
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            justify-content: space-between;
+            width: 80%;
+            max-width: 800px;
+            z-index: 10;
+        }
+        .hp-box {
+            background: rgba(0, 0, 0, 0.6);
+            padding: 10px 20px;
+            border-radius: 8px;
+            border: 2px solid #fff;
+            width: 40%;
+        }
+        .hp-label {
+            color: white;
+            font-weight: bold;
+            margin-bottom: 5px;
+            font-size: 18px;
+        }
+        .hp-bar-container {
+            background: #444;
+            height: 20px;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .hp-bar {
+            height: 100%;
+            transition: width 0.1s ease;
+        }
+        #player-hp { background: #00ff66; width: 100%; }
+        #enemy-hp { background: #ff3333; width: 100%; }
+
+        /* クールダウン表示 */
+        #cooldown-indicator {
+            position: absolute;
+            top: 110px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #ffcc00;
+            font-weight: bold;
+            font-size: 18px;
+            background: rgba(0,0,0,0.5);
+            padding: 5px 15px;
+            border-radius: 5px;
+            display: none; /* 通常は非表示 */
+            z-index: 10;
+        }
+
+        /* 操作説明 */
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: white;
+            font-size: 18px;
+            background: rgba(0,0,0,0.7);
+            padding: 10px 30px;
+            border-radius: 20px;
+            text-align: center;
+            pointer-events: none;
+            line-height: 1.5;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui-container">
+        <div class="hp-box">
+            <div class="hp-label">PLAYER (あなた)</div>
+            <div class="hp-bar-container"><div id="player-hp" class="hp-bar"></div></div>
+        </div>
+        <div id="cooldown-indicator">リロード中... (2s)</div>
+        <div class="hp-box" style="text-align: right;">
+            <div class="hp-label">ENEMY (相手)</div>
+            <div class="hp-bar-container"><div id="enemy-hp" class="hp-bar"></div></div>
+        </div>
+    </div>
+
+    <div id="instructions">
+        移動：【W, A, S, D】 キー<br>
+        攻撃：【スペースキー】（※一度殴ると2秒間のクールタイム）
+    </div>
+
+<script>
+    // --- 1. シーン・カメラ・レンダラーの設定 ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a1a2e);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 6, 8); // 少し見下ろしを強く
+    camera.lookAt(0, 0, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // --- 2. ライト ---
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dirLight.position.set(5, 10, 7);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    // --- 3. ステージ（床） ---
+    const floorGeo = new THREE.PlaneGeometry(20, 20);
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0x333344, roughness: 0.8 });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    // --- 4. キャラクター作成 ---
+    function createHuman(color) {
+        const group = new THREE.Group();
+        
+        const bodyGeo = new THREE.BoxGeometry(0.8, 1.2, 0.5);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: color });
+        const body = new THREE.Mesh(bodyGeo, bodyMat);
+        body.position.y = 1.1;
+        body.castShadow = true;
+        group.add(body);
+
+        const headGeo = new THREE.SphereGeometry(0.3, 16, 16);
+        const head = new THREE.Mesh(headGeo, bodyMat);
+        head.position.y = 1.9;
+        head.castShadow = true;
+        group.add(head);
+
+        const fistGeo = new THREE.SphereGeometry(0.15, 8, 8);
+        const fistMat = new THREE.MeshStandardMaterial({ color: 0xffcc99 });
+        const leftFist = new THREE.Mesh(fistGeo, fistMat);
+        leftFist.position.set(-0.5, 1.1, 0.4);
+        group.add(leftFist);
+
+        const rightFist = new THREE.Mesh(fistGeo, fistMat);
+        rightFist.position.set(0.5, 1.1, 0.4);
+        group.add(rightFist);
+
+        return { mesh: group, leftFist, rightFist };
+    }
+
+    const player = createHuman(0x0088ff);
+    player.mesh.position.set(0, 0, 2);
+    scene.add(player.mesh);
+
+    const enemy = createHuman(0xff3333);
+    enemy.mesh.position.set(0, 0, -2);
+    scene.add(enemy.mesh);
+
+    // --- 5. 操作フラグとステータス ---
+    const keys = { w: false, a: false, s: false, d: false };
+    let playerHP = 100;
+    let enemyHP = 100;
+    let gameOver = false;
+
+    let playerPunchTimer = 0; // パンチのアニメーション用
+    let canAttack = true;     // 2秒のクールタイム管理用
+    let enemyPunchTimer = 0;
+    let enemyAiTimer = 0;
+
+    // キー入力イベント
+    window.addEventListener('keydown', (e) => {
+        const key = e.key.toLowerCase();
+        if (key === 'w' || key === 'a' || key === 's' || key === 'd') {
+            keys[key] = true;
+        }
+        
+        // スペースキーで攻撃（かつクールダウン中でない場合）
+        if (e.code === 'Space' && canAttack && !gameOver) {
+            executePlayerPunch();
+        }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        const key = e.key.toLowerCase();
+        if (key === 'w' || key === 'a' || key === 's' || key === 'd') {
+            keys[key] = false;
+        }
+    });
+
+    // --- 6. 攻撃処理 ---
+    function executePlayerPunch() {
+        canAttack = false;
+        playerPunchTimer = 10; // 10フレームのアニメーション
+        document.getElementById('cooldown-indicator').style.display = 'block';
+
+        // 2秒後（2000ミリ秒）に再び攻撃可能にする
+        setTimeout(() => {
+            canAttack = true;
+            document.getElementById('cooldown-indicator').style.display = 'none';
+        }, 2000);
+
+        // 敵との距離と方向を判定
+        const dist = player.mesh.position.distanceTo(enemy.mesh.position);
+        
+        // 攻撃が届く距離（1.8未満）かつ、プレイヤーが敵の方を向いているか（簡易的に判定）
+        if (dist < 1.8) {
+            enemyHP -= 15; // 一撃を少し重くしました
+            if (enemyHP < 0) enemyHP = 0;
+            document.getElementById('enemy-hp').style.width = enemyHP + '%';
+            
+            // 敵をプレイヤーの逆方向にノックバック
+            const dir = new THREE.Vector3().subVectors(enemy.mesh.position, player.mesh.position).normalize();
+            enemy.mesh.position.addScaledVector(dir, 0.5);
+            
+            checkGameOver();
+        }
+    }
+
+    function checkGameOver() {
+        if (gameOver) return;
+        if (enemyHP <= 0) {
+            gameOver = true;
+            setTimeout(() => { alert('あなたの勝ち！'); document.location.reload(); }, 100);
+        } else if (playerHP <= 0) {
+            gameOver = true;
+            setTimeout(() => { alert('ゲームオーバー！負けました。'); document.location.reload(); }, 100);
+        }
+    }
+
+    // --- 7. メインループ ---
+    const moveSpeed = 0.07;
+    const stageLimit = 8; // ステージの端制限
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        if (!gameOver) {
+            // --- プレイヤーの移動処理 (WASD) ---
+            let moveX = 0;
+            let moveZ = 0;
+            if (keys.w) moveZ -= moveSpeed;
+            if (keys.s) moveZ += moveSpeed;
+            if (keys.a) moveX -= moveSpeed;
+            if (keys.d) moveX += moveSpeed;
+
+            player.mesh.position.x += moveX;
+            player.mesh.position.z += moveZ;
+
+            // ステージの外に出ないように制限
+            player.mesh.position.x = Math.max(-stageLimit, Math.min(stageLimit, player.mesh.position.x));
+            player.mesh.position.z = Math.max(-stageLimit, Math.min(stageLimit, player.mesh.position.z));
+
+            // プレイヤーと敵の向きを常にお互いの方へ向ける
+            player.mesh.lookAt(enemy.mesh.position.x, player.mesh.position.y, enemy.mesh.position.z);
+            enemy.mesh.lookAt(player.mesh.position.x, enemy.mesh.position.y, player.mesh.position.z);
+
+            // --- プレイヤーのパンチアニメーション ---
+            if (playerPunchTimer > 0) {
+                playerPunchTimer--;
+                if (playerPunchTimer > 5) {
+                    player.rightFist.position.z = 0.4 + (10 - playerPunchTimer) * 0.3;
+                } else {
+                    player.rightFist.position.z = 0.4 + playerPunchTimer * 0.3;
+                }
+            }
+
+            // --- 敵のAI行動（常にプレイヤーを追う） ---
+            const dist = enemy.mesh.position.distanceTo(player.mesh.position);
+            
+            if (dist > 1.4) {
+                // プレイヤーの方向へ近づく
+                const dir = new THREE.Vector3().subVectors(player.mesh.position, enemy.mesh.position).normalize();
+                enemy.mesh.position.addScaledVector(dir, 0.04);
+            } else {
+                // 間合いに入ったら攻撃
+                enemyAiTimer++;
+                if (enemyAiTimer % 40 === 0 && enemyPunchTimer === 0) {
+                    if (Math.random() > 0.3) {
+                        enemyPunchTimer = 10;
+                        playerHP -= 10;
+                        if (playerHP < 0) playerHP = 0;
+                        document.getElementById('player-hp').style.width = playerHP + '%';
+                        
+                        // プレイヤーをノックバック
+                        const knockDir = new THREE.Vector3().subVectors(player.mesh.position, enemy.mesh.position).normalize();
+                        player.mesh.position.addScaledVector(knockDir, 0.4);
+                        
+                        checkGameOver();
+                    }
+                }
+            }
+
+            // --- 敵のパンチアニメーション ---
+            if (enemyPunchTimer > 0) {
+                enemyPunchTimer--;
+                if (enemyPunchTimer > 5) {
+                    enemy.rightFist.position.z = 0.4 + (10 - enemyPunchTimer) * 0.3;
+                } else {
+                    enemy.rightFist.position.z = 0.4 + enemyPunchTimer * 0.3;
+                }
+            }
+            
+            // カメラを常にプレイヤーの少し後ろに追従させる（ダイナミックな視点）
+            camera.position.set(player.mesh.position.x, player.mesh.position.y + 5, player.mesh.position.z + 7);
+            camera.lookAt(player.mesh.position);
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+</script>
+</body>
+</html>
